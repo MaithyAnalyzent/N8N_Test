@@ -1,0 +1,229 @@
+{
+  "name": "LinkedIn Reply Listener",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "linkedin-reply",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook: LinkedIn Reply Received",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "linkedin-reply-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body;\n\nconst requiredFields = ['replyId', 'from', 'message', 'receivedAt'];\nconst missingFields = requiredFields.filter(field => !payload[field]);\n\nif (missingFields.length > 0) {\n  return [{\n    json: {\n      valid: false,\n      error: `Missing required fields: ${missingFields.join(', ')}`,\n      statusCode: 400\n    }\n  }];\n}\n\nif (!payload.from.profileUrl || !payload.from.profileUrl.includes('linkedin.com')) {\n  return [{\n    json: {\n      valid: false,\n      error: 'Invalid LinkedIn profile URL',\n      statusCode: 400\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    valid: true,\n    reply: {\n      id: payload.replyId,\n      conversationId: payload.conversationId,\n      linkedinUrl: payload.from.profileUrl,\n      name: payload.from.name,\n      message: payload.message,\n      receivedAt: payload.receivedAt,\n      originalMessageId: payload.metadata?.originalMessageId\n    }\n  }\n}];"
+      },
+      "name": "Code: Validate & Parse Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.valid}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "IF: Valid Payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"filterGroups\": [\n    {\n      \"filters\": [\n        {\n          \"propertyName\": \"website\",\n          \"operator\": \"EQ\",\n          \"value\": \"{{$json.reply.linkedinUrl}}\"\n        }\n      ]\n    }\n  ],\n  \"properties\": [\"email\", \"firstname\", \"lastname\", \"hs_object_id\"],\n  \"limit\": 1\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "HTTP: HubSpot - Search Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "notes": "Searches by LinkedIn URL stored in 'website' field"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.results.length}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "name": "IF: Contact Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{$('HTTP: HubSpot - Search Contact').item.json.results[0].id}}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"properties\": {\n    \"hs_lead_status\": \"ENGAGED\",\n    \"lifecyclestage\": \"marketingqualifiedlead\"\n  }\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "HTTP: HubSpot - Update Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"properties\": {\n    \"firstname\": \"{{$('Code: Validate & Parse Reply').item.json.reply.name.split(' ')[0]}}\",\n    \"lastname\": \"{{$('Code: Validate & Parse Reply').item.json.reply.name.split(' ').slice(1).join(' ')}}\",\n    \"website\": \"{{$('Code: Validate & Parse Reply').item.json.reply.linkedinUrl}}\",\n    \"lifecyclestage\": \"lead\",\n    \"hs_lead_status\": \"NEW\"\n  }\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "HTTP: HubSpot - Create Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {},
+      "name": "NoOp: Merge Paths",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/notes",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"properties\": {\n    \"hs_note_body\": \"LinkedIn Reply ({{$('Code: Validate & Parse Reply').item.json.reply.receivedAt}}):\\n\\n\\\"{{$('Code: Validate & Parse Reply').item.json.reply.message}}\\\"\\n\\nConversation ID: {{$('Code: Validate & Parse Reply').item.json.reply.conversationId}}\",\n    \"hs_timestamp\": \"{{new Date($('Code: Validate & Parse Reply').item.json.reply.receivedAt).getTime()}}\"\n  },\n  \"associations\": [\n    {\n      \"to\": {\n        \"id\": \"{{$('HTTP: HubSpot - Update Contact').item.json.id || $('HTTP: HubSpot - Create Contact').item.json.id}}\"\n      },\n      \"types\": [\n        {\n          \"associationCategory\": \"HUBSPOT_DEFINED\",\n          \"associationTypeId\": 202\n        }\n      ]\n    }\n  ]\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "HTTP: HubSpot - Add Note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C99999",
+          "mode": "id"
+        },
+        "text": "=🎉 *LinkedIn Reply Received!*\n\n*Name:* {{$('Code: Validate & Parse Reply').item.json.reply.name}}\n*Received:* {{new Date($('Code: Validate & Parse Reply').item.json.reply.receivedAt).toLocaleString()}}\n\n*Message:*\n\"{{$('Code: Validate & Parse Reply').item.json.reply.message}}\"\n\n<{{$('Code: Validate & Parse Reply').item.json.reply.linkedinUrl}}|View LinkedIn Profile>",
+        "otherOptions": {}
+      },
+      "name": "Slack: Alert Reply Received",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2000, 300],
+      "onError": "continueErrorOutput",
+      "notes": "Replace channelId with your Slack channel ID"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"success\",\n  \"message\": \"Reply processed successfully\",\n  \"replyId\": \"{{$('Code: Validate & Parse Reply').item.json.reply.id}}\",\n  \"contactId\": \"{{$('HTTP: HubSpot - Update Contact').item.json.id || $('HTTP: HubSpot - Create Contact').item.json.id}}\"\n}",
+        "options": {}
+      },
+      "name": "Respond to Webhook: Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 400,
+        "responseBody": "={\n  \"status\": \"error\",\n  \"message\": \"{{$json.error}}\"\n}",
+        "options": {}
+      },
+      "name": "Respond to Webhook: Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [900, 500]
+    }
+  ],
+  "connections": {
+    "Webhook: LinkedIn Reply Received": {
+      "main": [[{"node": "Code: Validate & Parse Reply", "type": "main", "index": 0}]]
+    },
+    "Code: Validate & Parse Reply": {
+      "main": [[{"node": "IF: Valid Payload?", "type": "main", "index": 0}]]
+    },
+    "IF: Valid Payload?": {
+      "main": [
+        [{"node": "HTTP: HubSpot - Search Contact", "type": "main", "index": 0}],
+        [{"node": "Respond to Webhook: Error", "type": "main", "index": 0}]
+      ]
+    },
+    "HTTP: HubSpot - Search Contact": {
+      "main": [[{"node": "IF: Contact Exists?", "type": "main", "index": 0}]]
+    },
+    "IF: Contact Exists?": {
+      "main": [
+        [{"node": "HTTP: HubSpot - Update Contact", "type": "main", "index": 0}],
+        [{"node": "HTTP: HubSpot - Create Contact", "type": "main", "index": 0}]
+      ]
+    },
+    "HTTP: HubSpot - Update Contact": {
+      "main": [[{"node": "NoOp: Merge Paths", "type": "main", "index": 0}]]
+    },
+    "HTTP: HubSpot - Create Contact": {
+      "main": [[{"node": "NoOp: Merge Paths", "type": "main", "index": 0}]]
+    },
+    "NoOp: Merge Paths": {
+      "main": [[{"node": "HTTP: HubSpot - Add Note", "type": "main", "index": 0}]]
+    },
+    "HTTP: HubSpot - Add Note": {
+      "main": [[{"node": "Slack: Alert Reply Received", "type": "main", "index": 0}]]
+    },
+    "Slack: Alert Reply Received": {
+      "main": [[{"node": "Respond to Webhook: Success", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-06T10:00:00.000Z",
+  "versionId": "1"
+}

@@ -1,0 +1,622 @@
+{
+  "name": "LinkedIn Personal Brand Outreach - Main (Local Config)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "name": "Schedule: Run Hourly",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================\n// LOCAL CONFIGURATION\n// Edit this section to customize your workflow\n// ============================================\n\nconst config = {\n  \"influencers\": [\n    {\n      \"linkedinUrl\": \"https://linkedin.com/in/example-influencer-1\",\n      \"name\": \"Jane Smith\",\n      \"niche\": \"Marketing\"\n    },\n    {\n      \"linkedinUrl\": \"https://linkedin.com/in/example-influencer-2\",\n      \"name\": \"John Doe\",\n      \"niche\": \"Sales\"\n    }\n    // Add more influencers here\n  ],\n  \n  \"keywords\": [\n    \"looking for a marketing agency\",\n    \"need help with\",\n    \"recommendations for\",\n    \"anyone know a good\",\n    \"seeking a\",\n    \"hiring a\",\n    \"looking to hire\"\n  ],\n  \n  \"personas\": [\n    {\n      \"role\": \"CMO\",\n      \"industries\": [\"SaaS\", \"Technology\", \"Software\"],\n      \"companySize\": \"50-500\",\n      \"intentSignals\": [\"budget\", \"hiring\", \"looking for\", \"recommendations\"]\n    },\n    {\n      \"role\": \"VP Marketing\",\n      \"industries\": [\"SaaS\", \"Technology\", \"E-commerce\"],\n      \"companySize\": \"50-500\",\n      \"intentSignals\": [\"need help\", \"looking for\", \"seeking\"]\n    },\n    {\n      \"role\": \"Marketing Director\",\n      \"industries\": [\"SaaS\", \"Technology\", \"B2B\"],\n      \"companySize\": \"20-200\",\n      \"intentSignals\": [\"recommendations\", \"anyone know\", \"looking for\"]\n    },\n    {\n      \"role\": \"Founder\",\n      \"industries\": [\"SaaS\", \"Startup\", \"Technology\"],\n      \"companySize\": \"1-50\",\n      \"intentSignals\": [\"looking for\", \"need\", \"recommendations\"]\n    }\n  ],\n  \n  \"templates\": {\n    \"connection_request\": \"Hi {{firstName}}, I noticed your engagement with {{influencerName}}'s post. I'd love to connect and share some insights that might be helpful for your marketing initiatives.\",\n    \"direct_message\": \"Hey {{firstName}}, saw your comment on {{influencerName}}'s post. Really resonated with your perspective on this. Would love to chat about how we're helping similar companies tackle this challenge.\"\n  },\n  \n  \"tone\": \"professional and friendly\",\n  \n  \"limits\": {\n    \"maxNewConnectionsPerDay\": 20\n  }\n};\n\n// Validate configuration\nif (!config.influencers || config.influencers.length === 0) {\n  throw new Error('No influencers configured. Please add at least one influencer.');\n}\n\nif (!config.keywords || config.keywords.length === 0) {\n  throw new Error('No keywords configured. Please add at least one keyword.');\n}\n\nif (!config.personas || config.personas.length === 0) {\n  throw new Error('No personas configured. Please add at least one persona.');\n}\n\nreturn [{ json: config }];"
+      },
+      "name": "Code: Local Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $input.first().json;\n\n// Initialize workflow state\nconst workflowState = {\n  startTime: new Date().toISOString(),\n  totalInfluencers: config.influencers.length,\n  totalLeadsFound: 0,\n  totalQualified: 0,\n  totalMessaged: 0,\n  errors: []\n};\n\n// Prepare influencer items for batch processing\nconst influencerItems = config.influencers.map((influencer, index) => ({\n  json: {\n    influencer,\n    config,\n    workflowState,\n    batchIndex: index\n  }\n}));\n\nreturn influencerItems;"
+      },
+      "name": "Code: Parse Config & Initialize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "batchSize": 5,
+        "options": {}
+      },
+      "name": "SplitInBatches: Process Influencers",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~linkedin-profile-scraper/run-sync-get-dataset-items",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "apifyApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"startUrls\": [{\"url\": \"{{$json.influencer.linkedinUrl}}\"}],\n  \"scrapePosts\": true,\n  \"maxPosts\": 20,\n  \"getPostEngagement\": true,\n  \"proxyConfiguration\": {\"useApifyProxy\": true}\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "HTTP: Apify - Scrape LinkedIn Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst config = items[0].json.config;\nconst influencer = items[0].json.influencer;\nconst keywords = config.keywords.map(k => k.toLowerCase());\n\nconst apifyData = $input.last().json;\nconst posts = apifyData[0]?.posts || [];\n\nconst matchingPosts = posts.filter(post => {\n  const text = (post.text || '').toLowerCase();\n  return keywords.some(keyword => text.includes(keyword));\n});\n\n// Extract unique engagers from matching posts\nconst leadMap = new Map();\n\nmatchingPosts.forEach(post => {\n  // Extract likers\n  (post.likes || []).forEach(liker => {\n    if (liker.profileUrl && !leadMap.has(liker.profileUrl)) {\n      leadMap.set(liker.profileUrl, {\n        linkedinUrl: liker.profileUrl,\n        firstName: liker.firstName || '',\n        lastName: liker.lastName || '',\n        headline: liker.headline || '',\n        engagementType: 'like',\n        postUrl: post.url,\n        postText: post.text.substring(0, 500),\n        influencerName: influencer.name,\n        discoveredAt: new Date().toISOString()\n      });\n    }\n  });\n  \n  // Extract commenters\n  (post.comments || []).forEach(commenter => {\n    if (commenter.profileUrl) {\n      const existing = leadMap.get(commenter.profileUrl);\n      if (!existing) {\n        leadMap.set(commenter.profileUrl, {\n          linkedinUrl: commenter.profileUrl,\n          firstName: commenter.firstName || '',\n          lastName: commenter.lastName || '',\n          headline: commenter.headline || '',\n          engagementType: 'comment',\n          commentText: commenter.text?.substring(0, 200),\n          postUrl: post.url,\n          postText: post.text.substring(0, 500),\n          influencerName: influencer.name,\n          discoveredAt: new Date().toISOString()\n        });\n      } else if (existing.engagementType === 'like') {\n        existing.engagementType = 'comment';\n        existing.commentText = commenter.text?.substring(0, 200);\n      }\n    }\n  });\n});\n\nconst leads = Array.from(leadMap.values());\n\nif (leads.length === 0) {\n  return [];\n}\n\nreturn leads.map(lead => ({\n  json: {\n    lead,\n    config,\n    influencer\n  }\n}));"
+      },
+      "name": "Code: Filter Posts & Extract Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$input.all().length}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "name": "IF: Has Leads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "name": "SplitInBatches: Process Leads",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Local daily limit tracking using workflow static data\nconst today = new Date().toISOString().split('T')[0];\nconst staticData = this.getWorkflowStaticData('global');\n\n// Initialize or reset counter if new day\nif (!staticData.limitTracking || staticData.limitTracking.date !== today) {\n  staticData.limitTracking = {\n    date: today,\n    count: 0\n  };\n}\n\nconst maxLimit = $('Code: Parse Config & Initialize').first().json.config.limits.maxNewConnectionsPerDay;\n\nreturn [{\n  json: {\n    count: staticData.limitTracking.count,\n    limit: maxLimit,\n    remaining: maxLimit - staticData.limitTracking.count,\n    date: today\n  }\n}];"
+      },
+      "name": "Code: Get Today's Connection Count (Local)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.count || 0}}",
+              "operation": "smaller",
+              "value2": "={{$('Code: Parse Config & Initialize').first().json.config.limits.maxNewConnectionsPerDay}}"
+            }
+          ]
+        }
+      },
+      "name": "IF: Under Daily Limit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"openai/gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert B2B lead qualifier. Analyze the prospect against the provided customer personas and engagement context. Respond ONLY with valid JSON in this exact format: {\\\"qualified\\\": boolean, \\\"score\\\": number (0-100), \\\"reason\\\": string (max 200 chars), \\\"matchedPersona\\\": string or null}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"PROSPECT:\\nName: {{$json.lead.firstName}} {{$json.lead.lastName}}\\nHeadline: {{$json.lead.headline}}\\nEngagement: {{$json.lead.engagementType}} on post about: \\\"{{$json.lead.postText}}\\\"\\n{{$json.lead.commentText ? 'Comment: \\\"' + $json.lead.commentText + '\\\"' : ''}}\\n\\nCUSTOMER PERSONAS:\\n{{JSON.stringify($json.config.personas, null, 2)}}\\n\\nQUESTION: Does this prospect match any persona? Consider role indicators in headline, engagement type (comment > like), and content relevance. Provide qualification decision.\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 200,\n  \"response_format\": {\"type\": \"json_object\"}\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENROUTER_API_KEY}}"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "={{$env.APP_URL || 'https://n8n.io'}}"
+            },
+            {
+              "name": "X-Title",
+              "value": "n8n AI SDR"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "HTTP: OpenRouter - Qualify Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2440, 200],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst lead = item.lead;\nconst llmResponse = $input.last().json;\n\nlet qualification;\ntry {\n  const content = llmResponse.choices[0].message.content;\n  qualification = JSON.parse(content);\n  \n  if (typeof qualification.qualified !== 'boolean') {\n    throw new Error('Invalid qualification format');\n  }\n} catch (error) {\n  qualification = {\n    qualified: false,\n    score: 0,\n    reason: 'LLM response parsing failed',\n    matchedPersona: null\n  };\n}\n\nreturn [{\n  json: {\n    lead: {\n      ...lead,\n      qualification\n    },\n    config: item.config,\n    influencer: item.influencer\n  }\n}];"
+      },
+      "name": "Code: Parse LLM Qualification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2660, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.lead.qualification.qualified}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "IF: Lead Qualified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2880, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MOCK ENRICHMENT - Replace with actual enrichment API\n// For now, return placeholder data\n\nconst lead = $input.first().json.lead;\n\n// You can integrate with services like:\n// - Hunter.io for email finding\n// - Clearbit for company data\n// - RocketReach for contact info\n// - Apollo.io for B2B data\n\nreturn [{\n  json: {\n    email: null, // Will be null until you integrate enrichment service\n    phone: null,\n    verified: false\n  }\n}];"
+      },
+      "name": "Code: Mock Email & Phone Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3100, 100],
+      "notes": "Replace with actual enrichment API (Hunter.io, Apollo, etc.)"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~linkedin-profile-scraper/run-sync-get-dataset-items",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "apifyApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"startUrls\": [{\"url\": \"{{$json.lead.linkedinUrl}}\"}],\n  \"includeExperience\": true,\n  \"includeEducation\": true,\n  \"includeSkills\": true,\n  \"includeMutualConnections\": true\n}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "name": "HTTP: Apify - Full LinkedIn Profile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3100, 200],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~linkedin-profile-scraper/run-sync-get-dataset-items",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "apifyApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"startUrls\": [{\"url\": \"{{$json.lead.linkedinUrl}}\"}],\n  \"scrapePosts\": true,\n  \"maxPosts\": 50,\n  \"getPostEngagement\": false\n}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "name": "HTTP: Apify - Get 365-Day Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3100, 300],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MOCK COMPANY ENRICHMENT - Replace with actual enrichment API\n// For now, extract from headline and return placeholder data\n\nconst lead = $input.first().json.lead;\nconst companyFromHeadline = lead.headline.split(' at ')[1] || 'Unknown';\n\n// You can integrate with services like:\n// - Clearbit Company API\n// - Crunchbase\n// - LinkedIn Company API via Apify\n\nreturn [{\n  json: {\n    name: companyFromHeadline,\n    domain: null,\n    size: null,\n    industry: null,\n    funding: null,\n    recentNews: []\n  }\n}];"
+      },
+      "name": "Code: Mock Company Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3100, 400],
+      "notes": "Replace with Clearbit, Crunchbase, or similar API"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst contactEnrich = items.find(i => i.json.hasOwnProperty('email')) || {json: {}};\nconst profileData = items.find(i => Array.isArray(i.json) && i.json[0]?.experience) || {json: [{}]};\nconst postsData = items.find(i => Array.isArray(i.json) && i.json[0]?.posts) || {json: [{}]};\nconst companyData = items.find(i => i.json.hasOwnProperty('name') && !i.json.hasOwnProperty('email')) || {json: {}};\n\nconst originalData = items[0].json;\n\nconst enrichedLead = {\n  ...originalData.lead,\n  email: contactEnrich.json.email || null,\n  phone: contactEnrich.json.phone || null,\n  profile: {\n    fullName: profileData.json[0]?.fullName || `${originalData.lead.firstName} ${originalData.lead.lastName}`,\n    location: profileData.json[0]?.location || null,\n    experience: profileData.json[0]?.experience || [],\n    education: profileData.json[0]?.education || [],\n    skills: profileData.json[0]?.skills || [],\n    mutualConnections: profileData.json[0]?.mutualConnections || []\n  },\n  recentPosts: postsData.json[0]?.posts?.slice(0, 10) || [],\n  company: {\n    name: companyData.json.name || originalData.lead.headline.split(' at ')[1] || null,\n    domain: companyData.json.domain || null,\n    size: companyData.json.size || null,\n    industry: companyData.json.industry || null,\n    funding: companyData.json.funding || null,\n    recentNews: companyData.json.recentNews || []\n  },\n  enrichedAt: new Date().toISOString()\n};\n\nreturn [{\n  json: {\n    lead: enrichedLead,\n    config: originalData.config,\n    influencer: originalData.influencer\n  }\n}];"
+      },
+      "name": "Code: Merge All Enrichment Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3320, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"openai/gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert sales researcher. Analyze prospect data and extract 3-5 personalization hooks for outreach. Focus on: mutual connections, shared interests/hobbies, recent company news, relevant posts/content themes, and conversation starters. Respond ONLY with valid JSON: {\\\"hooks\\\": [{\\\"type\\\": string, \\\"value\\\": string, \\\"relevance\\\": string}], \\\"topThemes\\\": [string], \\\"suggestedOpener\\\": string}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"PROSPECT RESEARCH:\\n\\nProfile:\\n- Name: {{$json.lead.profile.fullName}}\\n- Title: {{$json.lead.headline}}\\n- Location: {{$json.lead.profile.location}}\\n- Mutual Connections: {{$json.lead.profile.mutualConnections.slice(0, 5).map(m => m.name).join(', ')}}\\n\\nRecent Posts (themes):\\n{{$json.lead.recentPosts.slice(0, 3).map(p => '- ' + p.text.substring(0, 100)).join('\\\\n')}}\\n\\nCompany:\\n- {{$json.lead.company.name}} ({{$json.lead.company.size}}, {{$json.lead.company.industry}})\\n- Recent: {{$json.lead.company.recentNews.slice(0, 2).map(n => n.title).join('; ')}}\\n\\nOriginal Engagement:\\n- {{$json.lead.engagementType}} on post: \\\"{{$json.lead.postText.substring(0, 200)}}\\\"\\n\\nExtract top 3-5 hooks for personalized outreach.\"\n    }\n  ],\n  \"temperature\": 0.4,\n  \"max_tokens\": 400,\n  \"response_format\": {\"type\": \"json_object\"}\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENROUTER_API_KEY}}"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "={{$env.APP_URL || 'https://n8n.io'}}"
+            },
+            {
+              "name": "X-Title",
+              "value": "n8n AI SDR"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "HTTP: OpenRouter - Extract Hooks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3540, 200],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst llmResponse = $input.last().json;\n\nlet hooks = {\n  hooks: [],\n  topThemes: [],\n  suggestedOpener: ''\n};\n\ntry {\n  const content = llmResponse.choices[0].message.content;\n  hooks = JSON.parse(content);\n} catch (error) {\n  console.error('Failed to parse hooks:', error);\n}\n\nreturn [{\n  json: {\n    lead: {\n      ...item.lead,\n      researchHooks: hooks\n    },\n    config: item.config,\n    influencer: item.influencer\n  }\n}];"
+      },
+      "name": "Code: Parse Hooks & Attach",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3760, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MOCK CONNECTION STATUS CHECK\n// Replace this with actual LinkedIn automation API\n// For now, randomly assign connection status for testing\n\nconst lead = $input.first().json.lead;\n\n// In production, you would call your LinkedIn automation API here\n// Examples: Phantombuster, Lemlist, or custom LinkedIn bot\n\n// For testing: assume all are not connected\nreturn [{\n  json: {\n    status: 'not_connected', // or 'connected'\n    canMessage: false,\n    lastChecked: new Date().toISOString()\n  }\n}];"
+      },
+      "name": "Code: Mock Check Connection Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3980, 200],
+      "notes": "Replace with LinkedIn automation API (Phantombuster, etc.)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst leadData = items.find(i => i.json.lead);\nconst connectionStatus = $input.last().json;\n\nconst messageType = connectionStatus.status === 'connected' \n  ? 'direct_message' \n  : 'connection_request';\n\nreturn [{\n  json: {\n    lead: leadData.json.lead,\n    config: leadData.json.config,\n    influencer: leadData.json.influencer,\n    messageType\n  }\n}];"
+      },
+      "name": "Code: Set Message Type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4200, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"openai/gpt-4o\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert sales copywriter. Write a personalized LinkedIn {{$json.messageType === 'connection_request' ? 'connection request note (max 300 chars)' : 'direct message (max 500 chars)'}}. \\n\\nTONE: {{$json.config.tone}}\\n\\nGUIDELINES:\\n- Use personalization hooks naturally\\n- Reference specific content/engagement\\n- Clear value proposition\\n- Conversational, not salesy\\n- End with soft CTA\\n\\nTEMPLATE REFERENCE:\\n{{$json.config.templates[$json.messageType]}}\\n\\nRespond ONLY with valid JSON: {\\\"message\\\": string, \\\"subject\\\": string or null}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"PROSPECT: {{$json.lead.profile.fullName}}\\nTITLE: {{$json.lead.headline}}\\n\\nENGAGEMENT CONTEXT:\\n- {{$json.lead.engagementType}} on {{$json.lead.influencerName}}'s post\\n- Post topic: \\\"{{$json.lead.postText.substring(0, 150)}}\\\"\\n{{$json.lead.commentText ? '- Their comment: \\\"' + $json.lead.commentText + '\\\"' : ''}}\\n\\nPERSONALIZATION HOOKS:\\n{{$json.lead.researchHooks.hooks.map(h => `- ${h.type}: ${h.value} (${h.relevance})`).join('\\\\n')}}\\n\\nSUGGESTED OPENER: {{$json.lead.researchHooks.suggestedOpener}}\\n\\nGenerate {{$json.messageType}}.\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 300,\n  \"response_format\": {\"type\": \"json_object\"}\n}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENROUTER_API_KEY}}"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "={{$env.APP_URL || 'https://n8n.io'}}"
+            },
+            {
+              "name": "X-Title",
+              "value": "n8n AI SDR"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "HTTP: OpenRouter - Generate Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [4420, 200],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst llmResponse = $input.last().json;\n\nlet generatedMessage = {\n  message: '',\n  subject: null\n};\n\ntry {\n  const content = llmResponse.choices[0].message.content;\n  generatedMessage = JSON.parse(content);\n  \n  const maxLength = item.messageType === 'connection_request' ? 300 : 500;\n  if (generatedMessage.message.length > maxLength) {\n    generatedMessage.message = generatedMessage.message.substring(0, maxLength - 3) + '...';\n  }\n  \n  if (!generatedMessage.message || generatedMessage.message.trim().length === 0) {\n    throw new Error('Empty message generated');\n  }\n  \n} catch (error) {\n  console.error('Message generation failed, using template fallback:', error);\n  \n  const template = item.config.templates[item.messageType];\n  generatedMessage.message = template\n    .replace('{{firstName}}', item.lead.firstName)\n    .replace('{{lastName}}', item.lead.lastName)\n    .replace('{{influencerName}}', item.influencer.name)\n    .replace('{{company}}', item.lead.company.name || 'your company');\n}\n\nreturn [{\n  json: {\n    ...item,\n    generatedMessage\n  }\n}];"
+      },
+      "name": "Code: Parse Generated Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4640, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MOCK LINKEDIN MESSAGE SENDER\n// In production, replace with actual LinkedIn automation API\n// Examples: Phantombuster, Lemlist, Expandi, or custom LinkedIn bot\n\nconst lead = $input.first().json.lead;\nconst message = $input.first().json.generatedMessage.message;\nconst messageType = $input.first().json.messageType;\n\n// For testing: just log the message that would be sent\nconsole.log('Would send message:', {\n  to: lead.linkedinUrl,\n  type: messageType,\n  message: message\n});\n\n// Return mock success response\nreturn [{\n  json: {\n    success: true,\n    messageId: `mock_msg_${Date.now()}`,\n    sentAt: new Date().toISOString(),\n    status: 'sent'\n  }\n}];"
+      },
+      "name": "Code: Mock LinkedIn Send Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4860, 200],
+      "notes": "Replace with LinkedIn automation API (Phantombuster, Lemlist, etc.)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Increment local daily limit counter\nconst staticData = this.getWorkflowStaticData('global');\nconst today = new Date().toISOString().split('T')[0];\n\n// Initialize if needed\nif (!staticData.limitTracking || staticData.limitTracking.date !== today) {\n  staticData.limitTracking = {\n    date: today,\n    count: 0\n  };\n}\n\n// Increment counter\nstaticData.limitTracking.count += 1;\n\nreturn [{\n  json: {\n    newCount: staticData.limitTracking.count,\n    date: today,\n    incremented: true\n  }\n}];"
+      },
+      "name": "Code: Increment Daily Limit Counter (Local)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [5080, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"properties\": {\n    \"email\": \"{{$json.lead.email}}\",\n    \"firstname\": \"{{$json.lead.firstName}}\",\n    \"lastname\": \"{{$json.lead.lastName}}\",\n    \"phone\": \"{{$json.lead.phone}}\",\n    \"jobtitle\": \"{{$json.lead.headline}}\",\n    \"company\": \"{{$json.lead.company.name}}\",\n    \"website\": \"{{$json.lead.linkedinUrl}}\",\n    \"lifecyclestage\": \"lead\",\n    \"hs_lead_status\": \"NEW\"\n  }\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "HTTP: HubSpot - Create Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [5300, 200],
+      "onError": "continueErrorOutput",
+      "notes": "Update property names to match your HubSpot custom fields"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C12345",
+          "mode": "id"
+        },
+        "text": "=🎯 *New Qualified Lead - Outreach Sent*\n\n*Name:* {{$json.lead.profile.fullName}}\n*Title:* {{$json.lead.headline}}\n*Company:* {{$json.lead.company.name}}\n*Score:* {{$json.lead.qualification.score}}/100\n*Source:* Engaged with {{$json.influencer.name}}\n*Message Type:* {{$json.messageType}}\n\n*Message Sent:*\n\"{{$json.generatedMessage.message}}\"\n\n<{{$json.lead.linkedinUrl}}|View LinkedIn Profile>",
+        "otherOptions": {}
+      },
+      "name": "Slack: Notify New Outreach",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [5520, 200],
+      "onError": "continueErrorOutput",
+      "notes": "Replace channelId with your Slack channel ID"
+    },
+    {
+      "parameters": {},
+      "name": "NoOp: Loop to Next Lead",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [5740, 200]
+    },
+    {
+      "parameters": {},
+      "name": "NoOp: Loop to Next Influencer",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1780, 500]
+    },
+    {
+      "parameters": {},
+      "name": "NoOp: Exit Lead Loop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [2440, 400]
+    },
+    {
+      "parameters": {},
+      "name": "NoOp: Unqualified Lead",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [3100, 500]
+    },
+    {
+      "parameters": {
+        "mode": "combineAll"
+      },
+      "name": "Merge: All Processing Complete",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [1120, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all();\n\nconst stats = {\n  startTime: allItems[0]?.json?.workflowState?.startTime || new Date().toISOString(),\n  endTime: new Date().toISOString(),\n  influencersProcessed: allItems[0]?.json?.workflowState?.totalInfluencers || 0,\n  leadsFound: allItems.filter(i => i.json?.lead).length,\n  leadsQualified: allItems.filter(i => i.json?.lead?.qualification?.qualified).length,\n  messagesSent: allItems.filter(i => i.json?.generatedMessage).length,\n  connectionRequestsSent: allItems.filter(i => i.json?.messageType === 'connection_request').length,\n  directMessagesSent: allItems.filter(i => i.json?.messageType === 'direct_message').length,\n  errors: allItems.filter(i => i.json?.error).length\n};\n\nconst duration = Math.round((new Date(stats.endTime) - new Date(stats.startTime)) / 1000 / 60);\n\nreturn [{\n  json: {\n    stats,\n    duration,\n    summary: `Processed ${stats.influencersProcessed} influencers, found ${stats.leadsFound} leads, qualified ${stats.leadsQualified}, sent ${stats.messagesSent} messages in ${duration} minutes.`\n  }\n}];"
+      },
+      "name": "Code: Calculate Workflow Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 600]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C67890",
+          "mode": "id"
+        },
+        "text": "=📊 *SDR Playbook 1 - Daily Summary*\n\n{{$json.summary}}\n\n*Breakdown:*\n• Influencers Monitored: {{$json.stats.influencersProcessed}}\n• Leads Discovered: {{$json.stats.leadsFound}}\n• Qualified: {{$json.stats.leadsQualified}}\n• Connection Requests: {{$json.stats.connectionRequestsSent}}\n• Direct Messages: {{$json.stats.directMessagesSent}}\n• Errors: {{$json.stats.errors}}\n\nDuration: {{$json.duration}} minutes",
+        "otherOptions": {}
+      },
+      "name": "Slack: Daily Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1560, 600],
+      "onError": "continueErrorOutput",
+      "notes": "Replace channelId with your Slack channel ID"
+    }
+  ],
+  "connections": {
+    "Schedule: Run Hourly": {
+      "main": [[{"node": "Code: Local Config", "type": "main", "index": 0}]]
+    },
+    "Code: Local Config": {
+      "main": [[{"node": "Code: Parse Config & Initialize", "type": "main", "index": 0}]]
+    },
+    "Code: Parse Config & Initialize": {
+      "main": [[{"node": "SplitInBatches: Process Influencers", "type": "main", "index": 0}]]
+    },
+    "SplitInBatches: Process Influencers": {
+      "main": [
+        [{"node": "HTTP: Apify - Scrape LinkedIn Posts", "type": "main", "index": 0}],
+        [{"node": "Merge: All Processing Complete", "type": "main", "index": 0}]
+      ]
+    },
+    "HTTP: Apify - Scrape LinkedIn Posts": {
+      "main": [[{"node": "Code: Filter Posts & Extract Leads", "type": "main", "index": 0}]]
+    },
+    "Code: Filter Posts & Extract Leads": {
+      "main": [[{"node": "IF: Has Leads?", "type": "main", "index": 0}]]
+    },
+    "IF: Has Leads?": {
+      "main": [
+        [{"node": "SplitInBatches: Process Leads", "type": "main", "index": 0}],
+        [{"node": "NoOp: Loop to Next Influencer", "type": "main", "index": 0}]
+      ]
+    },
+    "SplitInBatches: Process Leads": {
+      "main": [
+        [{"node": "Code: Get Today's Connection Count (Local)", "type": "main", "index": 0}],
+        [{"node": "NoOp: Loop to Next Influencer", "type": "main", "index": 0}]
+      ]
+    },
+    "Code: Get Today's Connection Count (Local)": {
+      "main": [[{"node": "IF: Under Daily Limit?", "type": "main", "index": 0}]]
+    },
+    "IF: Under Daily Limit?": {
+      "main": [
+        [{"node": "HTTP: OpenRouter - Qualify Lead", "type": "main", "index": 0}],
+        [{"node": "NoOp: Exit Lead Loop", "type": "main", "index": 0}]
+      ]
+    },
+    "HTTP: OpenRouter - Qualify Lead": {
+      "main": [[{"node": "Code: Parse LLM Qualification", "type": "main", "index": 0}]]
+    },
+    "Code: Parse LLM Qualification": {
+      "main": [[{"node": "IF: Lead Qualified?", "type": "main", "index": 0}]]
+    },
+    "IF: Lead Qualified?": {
+      "main": [
+        [
+          {"node": "Code: Mock Email & Phone Enrichment", "type": "main", "index": 0},
+          {"node": "HTTP: Apify - Full LinkedIn Profile", "type": "main", "index": 0},
+          {"node": "HTTP: Apify - Get 365-Day Posts", "type": "main", "index": 0},
+          {"node": "Code: Mock Company Enrichment", "type": "main", "index": 0}
+        ],
+        [{"node": "NoOp: Unqualified Lead", "type": "main", "index": 0}]
+      ]
+    },
+    "Code: Mock Email & Phone Enrichment": {
+      "main": [[{"node": "Code: Merge All Enrichment Data", "type": "main", "index": 0}]]
+    },
+    "HTTP: Apify - Full LinkedIn Profile": {
+      "main": [[{"node": "Code: Merge All Enrichment Data", "type": "main", "index": 0}]]
+    },
+    "HTTP: Apify - Get 365-Day Posts": {
+      "main": [[{"node": "Code: Merge All Enrichment Data", "type": "main", "index": 0}]]
+    },
+    "Code: Mock Company Enrichment": {
+      "main": [[{"node": "Code: Merge All Enrichment Data", "type": "main", "index": 0}]]
+    },
+    "Code: Merge All Enrichment Data": {
+      "main": [[{"node": "HTTP: OpenRouter - Extract Hooks", "type": "main", "index": 0}]]
+    },
+    "HTTP: OpenRouter - Extract Hooks": {
+      "main": [[{"node": "Code: Parse Hooks & Attach", "type": "main", "index": 0}]]
+    },
+    "Code: Parse Hooks & Attach": {
+      "main": [[{"node": "Code: Mock Check Connection Status", "type": "main", "index": 0}]]
+    },
+    "Code: Mock Check Connection Status": {
+      "main": [[{"node": "Code: Set Message Type", "type": "main", "index": 0}]]
+    },
+    "Code: Set Message Type": {
+      "main": [[{"node": "HTTP: OpenRouter - Generate Message", "type": "main", "index": 0}]]
+    },
+    "HTTP: OpenRouter - Generate Message": {
+      "main": [[{"node": "Code: Parse Generated Message", "type": "main", "index": 0}]]
+    },
+    "Code: Parse Generated Message": {
+      "main": [[{"node": "Code: Mock LinkedIn Send Message", "type": "main", "index": 0}]]
+    },
+    "Code: Mock LinkedIn Send Message": {
+      "main": [[{"node": "Code: Increment Daily Limit Counter (Local)", "type": "main", "index": 0}]]
+    },
+    "Code: Increment Daily Limit Counter (Local)": {
+      "main": [[{"node": "HTTP: HubSpot - Create Contact", "type": "main", "index": 0}]]
+    },
+    "HTTP: HubSpot - Create Contact": {
+      "main": [[{"node": "Slack: Notify New Outreach", "type": "main", "index": 0}]]
+    },
+    "Slack: Notify New Outreach": {
+      "main": [[{"node": "NoOp: Loop to Next Lead", "type": "main", "index": 0}]]
+    },
+    "NoOp: Loop to Next Lead": {
+      "main": [[{"node": "SplitInBatches: Process Leads", "type": "main", "index": 0}]]
+    },
+    "NoOp: Loop to Next Influencer": {
+      "main": [[{"node": "SplitInBatches: Process Influencers", "type": "main", "index": 0}]]
+    },
+    "NoOp: Exit Lead Loop": {
+      "main": [[{"node": "NoOp: Loop to Next Influencer", "type": "main", "index": 0}]]
+    },
+    "NoOp: Unqualified Lead": {
+      "main": [[{"node": "NoOp: Loop to Next Lead", "type": "main", "index": 0}]]
+    },
+    "Merge: All Processing Complete": {
+      "main": [[{"node": "Code: Calculate Workflow Stats", "type": "main", "index": 0}]]
+    },
+    "Code: Calculate Workflow Stats": {
+      "main": [[{"node": "Slack: Daily Summary", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-06T10:00:00.000Z",
+  "versionId": "2"
+}
