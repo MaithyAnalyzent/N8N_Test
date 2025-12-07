@@ -1,0 +1,1369 @@
+{
+  "name": "Event Attendees → AI SDR Outreach (Main)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "event-ingest",
+        "options": {}
+      },
+      "id": "node-1",
+      "name": "Event Ingest Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "event-ingest-webhook"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-config-backend.workers.dev/api/config",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "configType",
+              "value": "global"
+            }
+          ]
+        }
+      },
+      "id": "node-2",
+      "name": "Load Global Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 300],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "notes": "Loads personas, templates, tone, LinkedIn limits. Currently returns dummy data if backend not available."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate config backend response with dummy data\nconst dummyConfig = {\n  personas: [\n    {\n      id: \"persona-1\",\n      name: \"Enterprise Decision Maker\",\n      criteria: {\n        roles: [\"CEO\", \"CTO\", \"VP\", \"Director\", \"Head of\"],\n        companySizes: [\"201-500\", \"501-1000\", \"1001-5000\", \"5001+\"],\n        industries: [\"Technology\", \"SaaS\", \"Financial Services\", \"Enterprise Software\"],\n        regions: [\"US\", \"UK\", \"EU\"]\n      },\n      qualificationPrompt: \"Assess if this lead matches enterprise decision-maker criteria: senior role, mid-to-large company, tech/SaaS industry.\"\n    }\n  ],\n  templates: {\n    connectionRequest: {\n      tone: \"professional yet personable\",\n      structure: \"Hook + Value + CTA\",\n      maxLength: 300,\n      examples: [\n        \"Noticed your work on [specific initiative]. We help companies like [their company] achieve [outcome]. Would love to connect.\"\n      ]\n    },\n    existingConnectionDM: {\n      tone: \"friendly and direct\",\n      structure: \"Personal hook + Context + Value prop + Clear ask\",\n      maxLength: 500\n    },\n    followUpEmail: {\n      tone: \"warm professional\",\n      structure: \"Event reference + Mutual interest + Value + CTA\",\n      subject: \"Great meeting you at {{eventName}}\"\n    }\n  },\n  linkedInLimits: {\n    maxConnectionsPerDay: 20,\n    maxMessagesPerDay: 50\n  },\n  enrichmentConfig: {\n    requiredFields: [\"email\", \"linkedInUrl\"],\n    optionalFields: [\"phone\", \"title\", \"company\"]\n  }\n};\n\n// Check if we got real config from backend\nconst items = $input.all();\nif (items.length > 1 && items[1].json && items[1].json.personas) {\n  // Real config from backend\n  return items;\n} else {\n  // Return dummy config\n  return [\n    items[0],\n    { json: dummyConfig }\n  ];\n}"
+      },
+      "id": "node-2b",
+      "name": "Merge Config or Use Dummy",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ $json.inputType }}",
+              "rightValue": "image",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "condition-2",
+              "leftValue": "={{ $json.inputType }}",
+              "rightValue": "images",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "node-3",
+      "name": "Switch Input Type",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.imageUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "node-4",
+      "name": "Download Image(s)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 200],
+      "notes": "Downloads images from URLs for OCR processing"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vision.googleapis.com/v1/images:annotate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"requests\": [\n    {\n      \"image\": {\n        \"content\": \"{{ $binary.data.data }}\"\n      },\n      \"features\": [\n        {\n          \"type\": \"TEXT_DETECTION\",\n          \"maxResults\": 1\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "node-5",
+      "name": "OCR Extract Text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 200],
+      "notes": "Google Vision API for OCR. Alternative: OCR.space, Azure Vision, AWS Textract"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse OCR text into structured attendee list\nconst items = $input.all();\nconst config = items.find(i => i.json.personas)?.json || {};\nconst eventData = items[0].json;\n\nconst attendees = [];\n\nfor (const item of items) {\n  if (item.json.responses && item.json.responses[0]) {\n    const ocrText = item.json.responses[0].textAnnotations?.[0]?.description || '';\n    \n    // Parse text into attendee records\n    // Expected format: lines with Name, Company, Title/Role\n    const lines = ocrText.split('\\n').filter(l => l.trim());\n    \n    let currentAttendee = {};\n    \n    for (let i = 0; i < lines.length; i++) {\n      const line = lines[i].trim();\n      \n      // Simple heuristic: if line looks like a name (2-3 words, capitalized)\n      if (/^[A-Z][a-z]+ [A-Z][a-z]+/.test(line)) {\n        // Save previous attendee if exists\n        if (currentAttendee.name) {\n          attendees.push({...currentAttendee});\n        }\n        \n        currentAttendee = {\n          name: line,\n          company: '',\n          role: '',\n          email: '',\n          linkedInUrl: '',\n          eventId: eventData.eventId || 'unknown',\n          eventName: eventData.eventName || 'Unknown Event',\n          source: 'ocr'\n        };\n      } else if (currentAttendee.name) {\n        // Try to identify company or role\n        if (line.includes('@') && !currentAttendee.email) {\n          currentAttendee.email = line;\n        } else if (line.toLowerCase().includes('linkedin.com')) {\n          currentAttendee.linkedInUrl = line;\n        } else if (!currentAttendee.company && !/CEO|CTO|Director|Manager|VP|Head/.test(line)) {\n          currentAttendee.company = line;\n        } else if (!currentAttendee.role) {\n          currentAttendee.role = line;\n        }\n      }\n    }\n    \n    // Add last attendee\n    if (currentAttendee.name) {\n      attendees.push(currentAttendee);\n    }\n  }\n}\n\n// Return attendees as separate items\nreturn attendees.map(a => ({ json: a }));"
+      },
+      "id": "node-6",
+      "name": "Parse OCR to Attendee List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize structured attendees from CSV/JSON input\nconst items = $input.all();\nconst eventData = items[0].json;\n\nconst attendees = [];\n\nif (eventData.attendees && Array.isArray(eventData.attendees)) {\n  // Already structured\n  for (const att of eventData.attendees) {\n    attendees.push({\n      name: att.name || att.fullName || '',\n      company: att.company || att.organization || '',\n      role: att.role || att.title || att.position || '',\n      email: att.email || '',\n      linkedInUrl: att.linkedInUrl || att.linkedin || att.linkedIn || '',\n      eventId: eventData.eventId || 'unknown',\n      eventName: eventData.eventName || 'Unknown Event',\n      source: 'structured'\n    });\n  }\n} else if (eventData.csvData) {\n  // Parse CSV string\n  const lines = eventData.csvData.split('\\n');\n  const headers = lines[0].split(',').map(h => h.trim().toLowerCase());\n  \n  for (let i = 1; i < lines.length; i++) {\n    const values = lines[i].split(',');\n    const row = {};\n    headers.forEach((h, idx) => {\n      row[h] = values[idx]?.trim() || '';\n    });\n    \n    attendees.push({\n      name: row.name || row.fullname || row['full name'] || '',\n      company: row.company || row.organization || '',\n      role: row.role || row.title || row.position || '',\n      email: row.email || '',\n      linkedInUrl: row.linkedin || row.linkedinurl || row['linkedin url'] || '',\n      eventId: eventData.eventId || 'unknown',\n      eventName: eventData.eventName || 'Unknown Event',\n      source: 'csv'\n    });\n  }\n}\n\nreturn attendees.map(a => ({ json: a }));"
+      },
+      "id": "node-7",
+      "name": "Normalise Structured Attendees",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge attendees from OCR and structured sources, deduplicate\nconst allItems = $input.all();\nconst attendeeMap = new Map();\n\nfor (const item of allItems) {\n  if (!item.json.name) continue;\n  \n  // Create unique key: name + company or email\n  const key = `${item.json.name.toLowerCase()}-${(item.json.company || item.json.email || '').toLowerCase()}`;\n  \n  if (!attendeeMap.has(key)) {\n    attendeeMap.set(key, item.json);\n  } else {\n    // Merge data (prefer non-empty values)\n    const existing = attendeeMap.get(key);\n    attendeeMap.set(key, {\n      ...existing,\n      email: existing.email || item.json.email,\n      linkedInUrl: existing.linkedInUrl || item.json.linkedInUrl,\n      role: existing.role || item.json.role,\n      company: existing.company || item.json.company\n    });\n  }\n}\n\nreturn Array.from(attendeeMap.values()).map(a => ({ json: a }));"
+      },
+      "id": "node-8",
+      "name": "Merge All Attendee Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "node-9",
+      "name": "Split Attendees (Batch)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.peopledatalabs.com/v5/person/enrich",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $credentials.peopleDataLabsApi.apiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"name\": \"{{ $json.name }}\",\n  \"company\": \"{{ $json.company }}\",\n  \"profile\": \"{{ $json.linkedInUrl }}\",\n  \"lid\": \"{{ $json.linkedInUrl }}\",\n  \"required\": \"emails AND profiles\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "node-10",
+      "name": "Initial Lead Enrichment (Identify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2220, 300],
+      "notes": "Enrichment via PeopleDataLabs, Clearbit, or similar. Returns email, LinkedIn, company domain."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ $json.emails && $json.emails.length > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            },
+            {
+              "id": "condition-2",
+              "leftValue": "={{ $json.linkedin_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            },
+            {
+              "id": "condition-3",
+              "leftValue": "={{ $('Split Attendees (Batch)').item.json.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            },
+            {
+              "id": "condition-4",
+              "leftValue": "={{ $('Split Attendees (Batch)').item.json.linkedInUrl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "node-11",
+      "name": "IF Identified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2440, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C12345678",
+          "mode": "id"
+        },
+        "text": "=🤔 **Need Help Identifying Attendee**\n\n*Name:* {{ $('Split Attendees (Batch)').item.json.name }}\n*Company:* {{ $('Split Attendees (Batch)').item.json.company || 'Unknown' }}\n*Role:* {{ $('Split Attendees (Batch)').item.json.role || 'Unknown' }}\n*Event:* {{ $('Split Attendees (Batch)').item.json.eventName }}\n\nCouldn't find email or LinkedIn. Any additional context? \nReply with details to: {{ $('Event Ingest Trigger').item.json.$request.url }}/human-feedback/{{ $('Split Attendees (Batch)').item.json.eventId }}/{{ $id }}",
+        "otherOptions": {}
+      },
+      "id": "node-12",
+      "name": "Human-in-the-loop Request",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2660, 480],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "slack-oauth",
+          "name": "Slack OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "resumeUrl": "={{ $json.feedbackWebhookUrl }}",
+        "limit": 3600,
+        "limitUnit": "seconds"
+      },
+      "id": "node-13",
+      "name": "Wait for Human Response",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [2880, 480],
+      "webhookId": "human-feedback-webhook"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.peopledatalabs.com/v5/person/enrich",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $credentials.peopleDataLabsApi.apiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"name\": \"{{ $('Split Attendees (Batch)').item.json.name }}\",\n  \"company\": \"{{ $json.additionalCompany || $('Split Attendees (Batch)').item.json.company }}\",\n  \"profile\": \"{{ $json.additionalLinkedIn }}\",\n  \"location\": \"{{ $json.additionalLocation }}\",\n  \"required\": \"emails OR profiles\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "node-14",
+      "name": "Re-run Enrichment with Human Hints",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3100, 480]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "by": "email",
+        "email": "={{ $json.emails?.[0] || $('Split Attendees (Batch)').item.json.email }}",
+        "options": {}
+      },
+      "id": "node-15",
+      "name": "Fetch CRM Contact",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [3320, 300],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      },
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openRouterApi.apiKey }}"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "https://n8n.io"
+            },
+            {
+              "name": "X-Title",
+              "value": "AI SDR Qualification"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"anthropic/claude-3.5-sonnet\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert B2B lead qualification analyst. Assess leads against the given persona criteria and provide structured output in JSON format only. Consider: role seniority, company fit, industry relevance, and any intent signals.\\n\\nOutput format:\\n{\\n  \\\"qualified\\\": true/false,\\n  \\\"score\\\": 0-100,\\n  \\\"reason\\\": \\\"brief explanation\\\",\\n  \\\"signals\\\": [\\\"signal1\\\", \\\"signal2\\\"]\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Persona Criteria:\\n{{ $('Merge Config or Use Dummy').item.json.personas[0].qualificationPrompt }}\\n\\nTarget Roles: {{ $('Merge Config or Use Dummy').item.json.personas[0].criteria.roles.join(', ') }}\\nTarget Company Sizes: {{ $('Merge Config or Use Dummy').item.json.personas[0].criteria.companySizes.join(', ') }}\\nTarget Industries: {{ $('Merge Config or Use Dummy').item.json.personas[0].criteria.industries.join(', ') }}\\n\\nLead Data:\\nName: {{ $('Split Attendees (Batch)').item.json.name }}\\nRole: {{ $json.job_title || $('Split Attendees (Batch)').item.json.role }}\\nCompany: {{ $json.job_company_name || $('Split Attendees (Batch)').item.json.company }}\\nCompany Size: {{ $json.job_company_size }}\\nIndustry: {{ $json.job_company_industry }}\\nLocation: {{ $json.location_name }}\\nSeniority: {{ $json.job_title_role }}\\n\\nCRM History:\\n{{ $('Fetch CRM Contact').item.json.properties ? 'Existing contact - Previous interactions: ' + $('Fetch CRM Contact').item.json.properties.notes_last_updated : 'New contact - No previous history' }}\\n\\nEvent Context:\\nEvent: {{ $('Split Attendees (Batch)').item.json.eventName }}\\n\\nQualify this lead.\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 500,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "node-16",
+      "name": "LLM Qualification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3540, 300],
+      "notes": "Uses Claude 3.5 Sonnet via OpenRouter for cost-effective qualification"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ JSON.parse($json.choices[0].message.content).qualified }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            },
+            {
+              "id": "condition-2",
+              "leftValue": "={{ JSON.parse($json.choices[0].message.content).score }}",
+              "rightValue": 60,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "node-17",
+      "name": "IF Qualified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3760, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.peopledatalabs.com/v5/person/enrich",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $credentials.peopleDataLabsApi.apiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"profile\": \"{{ $('Initial Lead Enrichment (Identify)').item.json.linkedin_url || $('Split Attendees (Batch)').item.json.linkedInUrl }}\",\n  \"email\": \"{{ $('Initial Lead Enrichment (Identify)').item.json.emails?.[0] }}\",\n  \"required\": \"emails AND phone_numbers AND profiles AND experience\"\n}",
+        "options": {}
+      },
+      "id": "node-18",
+      "name": "Deep Contact Enrichment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3980, 200],
+      "notes": "Get comprehensive contact info: multiple emails, phone, full work history"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~linkedin-profile-scraper/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "={{ $credentials.apifyApi.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"startUrls\": [\n    { \"url\": \"{{ $('Initial Lead Enrichment (Identify)').item.json.linkedin_url || $('Split Attendees (Batch)').item.json.linkedInUrl }}\" }\n  ]\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "node-19",
+      "name": "Get Full LinkedIn Profile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [4200, 200],
+      "notes": "Apify LinkedIn Profile Scraper - returns full profile + recent posts"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://newsapi.org/v2/everything?q={{ encodeURIComponent($('Split Attendees (Batch)').item.json.name + ' ' + ($('Initial Lead Enrichment (Identify)').item.json.job_company_name || $('Split Attendees (Batch)').item.json.company)) }}&language=en&sortBy=publishedAt&pageSize=5",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $credentials.newsApi.apiKey }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-20",
+      "name": "Fetch News Articles",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [4420, 200],
+      "continueOnFail": true,
+      "notes": "Get recent news about person/company. Alternative: Google News API, Bing News"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openRouterApi.apiKey }}"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "https://n8n.io"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"anthropic/claude-3-haiku\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert sales intelligence analyst. Analyze LinkedIn profiles, posts, and news to create actionable insights for B2B outreach. Extract: 1) Professional background summary (2-3 sentences), 2) Personal interests/hobbies mentioned, 3) Key themes from recent posts/content, 4) Specific hooks for personalized outreach. Output as JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"LinkedIn Profile:\\n{{ JSON.stringify($('Get Full LinkedIn Profile').item.json) }}\\n\\nRecent News:\\n{{ JSON.stringify($('Fetch News Articles').item.json.articles) }}\\n\\nAnalyze and extract insights.\"\n    }\n  ],\n  \"temperature\": 0.4,\n  \"max_tokens\": 800,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "node-21",
+      "name": "LLM Summarise Background & Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [4640, 200],
+      "notes": "Uses cheaper Haiku model for summarization to reduce costs"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find mutual connections and shared experiences\nconst leadProfile = $('Get Full LinkedIn Profile').item.json;\nconst sdrLinkedInUrl = 'YOUR_SDR_LINKEDIN_URL'; // Configure this\n\n// This would typically call LinkedIn API or CRM to find mutuals\n// For now, we'll create a placeholder structure\n\nconst mutuals = {\n  connections: [],\n  sharedExperience: [],\n  sharedEducation: [],\n  sharedGroups: []\n};\n\n// Check for company overlap\nif (leadProfile.experience) {\n  const sdrCompanies = ['Company A', 'Company B']; // Would fetch from CRM/profile\n  const leadCompanies = leadProfile.experience.map(e => e.companyName);\n  \n  mutuals.sharedExperience = sdrCompanies.filter(c => leadCompanies.includes(c));\n}\n\n// Check for education overlap\nif (leadProfile.education) {\n  const sdrSchools = ['Stanford', 'MIT']; // Would fetch from CRM/profile\n  const leadSchools = leadProfile.education.map(e => e.schoolName);\n  \n  mutuals.sharedEducation = sdrSchools.filter(s => leadSchools.includes(s));\n}\n\nreturn {\n  json: {\n    ...leadProfile,\n    mutualConnections: mutuals\n  }\n};"
+      },
+      "id": "node-22",
+      "name": "Find Mutual Connections & Hooks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4860, 200]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{ $('Deep Contact Enrichment').item.json.emails?.[0] }}",
+        "additionalFields": {
+          "firstName": "={{ $('Split Attendees (Batch)').item.json.name.split(' ')[0] }}",
+          "lastName": "={{ $('Split Attendees (Batch)').item.json.name.split(' ').slice(1).join(' ') }}",
+          "company": "={{ $('Deep Contact Enrichment').item.json.job_company_name }}",
+          "jobTitle": "={{ $('Deep Contact Enrichment').item.json.job_title }}",
+          "phone": "={{ $('Deep Contact Enrichment').item.json.phone_numbers?.[0] }}",
+          "linkedInUrl": "={{ $('Deep Contact Enrichment').item.json.linkedin_url }}",
+          "customPropertiesUi": {
+            "property": [
+              {
+                "name": "event_source",
+                "value": "={{ $('Split Attendees (Batch)').item.json.eventName }}"
+              },
+              {
+                "name": "qualification_score",
+                "value": "={{ JSON.parse($('LLM Qualification').item.json.choices[0].message.content).score }}"
+              },
+              {
+                "name": "qualification_reason",
+                "value": "={{ JSON.parse($('LLM Qualification').item.json.choices[0].message.content).reason }}"
+              },
+              {
+                "name": "enrichment_summary",
+                "value": "={{ JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).backgroundSummary }}"
+              },
+              {
+                "name": "ai_insights",
+                "value": "={{ JSON.stringify(JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content)) }}"
+              },
+              {
+                "name": "lifecycle_stage",
+                "value": "lead"
+              }
+            ]
+          }
+        }
+      },
+      "id": "node-23",
+      "name": "Save to CRM (Contact + Company)",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [5080, 200],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-backend.workers.dev/api/linkedin/check-status",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"sdrUserId\": \"{{ $('Merge Config or Use Dummy').item.json.sdrUserId || 'default-sdr' }}\",\n  \"prospectLinkedInUrl\": \"{{ $('Deep Contact Enrichment').item.json.linkedin_url }}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "node-24",
+      "name": "Check LinkedIn Status & Limits",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [5300, 200],
+      "notes": "Backend returns: { isConnected: bool, todayConnectionCount: number, dailyLimit: number }"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ $json.isConnected }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-25",
+      "name": "IF Already Connected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [5520, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openRouterApi.apiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"anthropic/claude-3.5-sonnet\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert SDR writing personalized LinkedIn messages. Follow these rules:\\n1. {{ $('Merge Config or Use Dummy').item.json.templates.existingConnectionDM.tone }} tone\\n2. Structure: {{ $('Merge Config or Use Dummy').item.json.templates.existingConnectionDM.structure }}\\n3. Max {{ $('Merge Config or Use Dummy').item.json.templates.existingConnectionDM.maxLength }} characters\\n4. Reference the event naturally\\n5. Use insights from enrichment to personalize\\n6. Clear, specific CTA\\n7. Add value, don't hard sell\\n8. Output only the message text, no explanations\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Write a LinkedIn DM for an existing connection.\\n\\nContext:\\n- Met at: {{ $('Split Attendees (Batch)').item.json.eventName }}\\n- Name: {{ $('Split Attendees (Batch)').item.json.name }}\\n- Company: {{ $('Deep Contact Enrichment').item.json.job_company_name }}\\n- Role: {{ $('Deep Contact Enrichment').item.json.job_title }}\\n\\nInsights:\\n{{ JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).backgroundSummary }}\\n\\nHooks:\\n{{ JSON.stringify(JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).contentHooks) }}\\n\\nMutuals:\\n{{ JSON.stringify($('Find Mutual Connections & Hooks').item.json.mutualConnections) }}\\n\\nCTA: Invite to [value-add webinar/content/meeting]\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 400\n}",
+        "options": {}
+      },
+      "id": "node-26",
+      "name": "LLM Compose Existing Connection DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [5740, 100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/YOUR_ACTOR_ID/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "={{ $credentials.apifyApi.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"profileUrl\": \"{{ $('Deep Contact Enrichment').item.json.linkedin_url }}\",\n  \"message\": \"{{ $json.choices[0].message.content }}\"\n}",
+        "options": {}
+      },
+      "id": "node-27",
+      "name": "Send LinkedIn DM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [5960, 100],
+      "notes": "Apify LinkedIn messaging actor OR your custom LinkedIn automation backend"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ $('Check LinkedIn Status & Limits').item.json.todayConnectionCount }}",
+              "rightValue": "={{ $('Check LinkedIn Status & Limits').item.json.dailyLimit || 20 }}",
+              "operator": {
+                "type": "number",
+                "operation": "smaller"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-28",
+      "name": "IF Under Connection Limit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [5740, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openRouterApi.apiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"anthropic/claude-3.5-sonnet\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert SDR writing LinkedIn connection requests. Follow these rules:\\n1. {{ $('Merge Config or Use Dummy').item.json.templates.connectionRequest.tone }} tone\\n2. Structure: {{ $('Merge Config or Use Dummy').item.json.templates.connectionRequest.structure }}\\n3. Max {{ $('Merge Config or Use Dummy').item.json.templates.connectionRequest.maxLength }} characters (LinkedIn limit)\\n4. Start with an attention-grabbing one-liner based on their profile\\n5. Reference the event as context\\n6. Offer clear value\\n7. Specific, low-friction CTA\\n8. Output only the connection note text\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Write an attention-grabbing LinkedIn connection request for:\\n\\nName: {{ $('Split Attendees (Batch)').item.json.name }}\\nRole: {{ $('Deep Contact Enrichment').item.json.job_title }}\\nCompany: {{ $('Deep Contact Enrichment').item.json.job_company_name }}\\nEvent: {{ $('Split Attendees (Batch)').item.json.eventName }}\\n\\nProfile Insights:\\n{{ JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).backgroundSummary }}\\n\\nHook Ideas:\\n{{ JSON.stringify(JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).contentHooks) }}\\n\\nWrite the connection note.\"\n    }\n  ],\n  \"temperature\": 0.8,\n  \"max_tokens\": 250\n}",
+        "options": {}
+      },
+      "id": "node-29",
+      "name": "LLM Compose Connection Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [5960, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-backend.workers.dev/api/linkedin/send-connection",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"sdrUserId\": \"{{ $('Merge Config or Use Dummy').item.json.sdrUserId || 'default-sdr' }}\",\n  \"profileUrl\": \"{{ $('Deep Contact Enrichment').item.json.linkedin_url }}\",\n  \"message\": \"{{ $('LLM Compose Connection Message').item.json.choices[0].message.content }}\"\n}",
+        "options": {}
+      },
+      "id": "node-30",
+      "name": "Send LinkedIn Connection Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [6180, 300],
+      "notes": "Backend increments daily counter and sends connection via Apify or LinkedIn automation"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openRouterApi.apiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"anthropic/claude-3-haiku\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert SDR writing follow-up emails after events. Follow these rules:\\n1. {{ $('Merge Config or Use Dummy').item.json.templates.followUpEmail.tone }} tone\\n2. Structure: {{ $('Merge Config or Use Dummy').item.json.templates.followUpEmail.structure }}\\n3. Acknowledge you also reached out on LinkedIn\\n4. Reference specific event context\\n5. Provide value (content, insight, invitation)\\n6. Clear CTA\\n7. Output JSON: { subject: string, body: string }\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Write a follow-up email for:\\n\\nName: {{ $('Split Attendees (Batch)').item.json.name }}\\nEvent: {{ $('Split Attendees (Batch)').item.json.eventName }}\\nRole: {{ $('Deep Contact Enrichment').item.json.job_title }}\\nCompany: {{ $('Deep Contact Enrichment').item.json.job_company_name }}\\n\\nContext: Just sent LinkedIn {{ $('Check LinkedIn Status & Limits').item.json.isConnected ? 'DM' : 'connection request' }}\\n\\nInsights:\\n{{ JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).backgroundSummary }}\\n\\nGenerate email.\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 600,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "node-31",
+      "name": "Generate Follow-up Email Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [6180, 500]
+    },
+    {
+      "parameters": {
+        "fromEmail": "=sdr@yourcompany.com",
+        "toEmail": "={{ $('Deep Contact Enrichment').item.json.emails?.[0] }}",
+        "subject": "={{ JSON.parse($json.choices[0].message.content).subject }}",
+        "message": "={{ JSON.parse($json.choices[0].message.content).body }}",
+        "options": {}
+      },
+      "id": "node-32",
+      "name": "Send or Save Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [6400, 500],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-credentials",
+          "name": "SMTP Account"
+        }
+      },
+      "continueOnFail": true,
+      "notes": "Alternative: Save as draft in HubSpot or use SendGrid/Mailgun"
+    },
+    {
+      "parameters": {
+        "resource": "engagement",
+        "operation": "create",
+        "type": "note",
+        "contactIds": "={{ $('Save to CRM (Contact + Company)').item.json.id }}",
+        "additionalFields": {
+          "body": "=**AI SDR Outreach Log**\\n\\n*Event:* {{ $('Split Attendees (Batch)').item.json.eventName }}\\n*Date:* {{ new Date().toISOString() }}\\n\\n*LinkedIn:*\\n{{ $('Check LinkedIn Status & Limits').item.json.isConnected ? '✅ DM Sent' : ($('Check LinkedIn Status & Limits').item.json.todayConnectionCount < $('Check LinkedIn Status & Limits').item.json.dailyLimit ? '✅ Connection Request Sent' : '⏸️ Daily limit reached - queued') }}\\n\\n*Email:*\\n{{ $('Send or Save Email').item.json.accepted ? '✅ Sent to ' + $('Deep Contact Enrichment').item.json.emails?.[0] : '❌ Failed or skipped' }}\\n\\n*Qualification Score:* {{ JSON.parse($('LLM Qualification').item.json.choices[0].message.content).score }}/100\\n*Reason:* {{ JSON.parse($('LLM Qualification').item.json.choices[0].message.content).reason }}\\n\\n*AI Insights:*\\n{{ JSON.parse($('LLM Summarise Background & Posts').item.json.choices[0].message.content).backgroundSummary }}"
+        }
+      },
+      "id": "node-33",
+      "name": "Log Outreach in CRM",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [6620, 300],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C12345678",
+          "mode": "id"
+        },
+        "text": "=✅ *New Outreach Sent*\\n\\n*Contact:* {{ $('Split Attendees (Batch)').item.json.name }}\\n*Company:* {{ $('Deep Contact Enrichment').item.json.job_company_name }}\\n*Role:* {{ $('Deep Contact Enrichment').item.json.job_title }}\\n*Event:* {{ $('Split Attendees (Batch)').item.json.eventName }}\\n\\n*Score:* {{ JSON.parse($('LLM Qualification').item.json.choices[0].message.content).score }}/100 {{ JSON.parse($('LLM Qualification').item.json.choices[0].message.content).score >= 80 ? '🔥' : '✅' }}\\n\\n*Channels:*\\n{{ $('Check LinkedIn Status & Limits').item.json.isConnected ? '• LinkedIn DM sent' : '• LinkedIn connection requested' }}\\n{{ $('Send or Save Email').item.json.accepted ? '• Email sent' : '• Email skipped' }}\\n\\n<{{ $('Deep Contact Enrichment').item.json.linkedin_url }}|View LinkedIn> | <https://app.hubspot.com/contacts/YOUR_PORTAL/contact/{{ $('Save to CRM (Contact + Company)').item.json.id }}|View in CRM>",
+        "otherOptions": {}
+      },
+      "id": "node-34",
+      "name": "Slack Notify on Outreach Sent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [6840, 300],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "slack-oauth",
+          "name": "Slack OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "node-35",
+      "name": "Next Attendee",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [7060, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ JSON.parse($json.choices[0].message.content).qualified }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-33b",
+      "name": "Log Unqualified Lead",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [3980, 400],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      },
+      "notes": "Still create CRM entry for unqualified leads with reason"
+    }
+  ],
+  "connections": {
+    "Event Ingest Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Global Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Global Config": {
+      "main": [
+        [
+          {
+            "node": "Merge Config or Use Dummy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Config or Use Dummy": {
+      "main": [
+        [
+          {
+            "node": "Switch Input Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Input Type": {
+      "main": [
+        [
+          {
+            "node": "Download Image(s)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normalise Structured Attendees",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Image(s)": {
+      "main": [
+        [
+          {
+            "node": "OCR Extract Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR Extract Text": {
+      "main": [
+        [
+          {
+            "node": "Parse OCR to Attendee List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse OCR to Attendee List": {
+      "main": [
+        [
+          {
+            "node": "Merge All Attendee Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise Structured Attendees": {
+      "main": [
+        [
+          {
+            "node": "Merge All Attendee Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge All Attendee Sources": {
+      "main": [
+        [
+          {
+            "node": "Split Attendees (Batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Attendees (Batch)": {
+      "main": [
+        [
+          {
+            "node": "Initial Lead Enrichment (Identify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initial Lead Enrichment (Identify)": {
+      "main": [
+        [
+          {
+            "node": "IF Identified?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Identified?": {
+      "main": [
+        [
+          {
+            "node": "Fetch CRM Contact",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Human-in-the-loop Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Human-in-the-loop Request": {
+      "main": [
+        [
+          {
+            "node": "Wait for Human Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Human Response": {
+      "main": [
+        [
+          {
+            "node": "Re-run Enrichment with Human Hints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Re-run Enrichment with Human Hints": {
+      "main": [
+        [
+          {
+            "node": "Fetch CRM Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CRM Contact": {
+      "main": [
+        [
+          {
+            "node": "LLM Qualification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Qualification": {
+      "main": [
+        [
+          {
+            "node": "IF Qualified?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Qualified?": {
+      "main": [
+        [
+          {
+            "node": "Deep Contact Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Unqualified Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deep Contact Enrichment": {
+      "main": [
+        [
+          {
+            "node": "Get Full LinkedIn Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Full LinkedIn Profile": {
+      "main": [
+        [
+          {
+            "node": "Fetch News Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch News Articles": {
+      "main": [
+        [
+          {
+            "node": "LLM Summarise Background & Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Summarise Background & Posts": {
+      "main": [
+        [
+          {
+            "node": "Find Mutual Connections & Hooks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Mutual Connections & Hooks": {
+      "main": [
+        [
+          {
+            "node": "Save to CRM (Contact + Company)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to CRM (Contact + Company)": {
+      "main": [
+        [
+          {
+            "node": "Check LinkedIn Status & Limits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check LinkedIn Status & Limits": {
+      "main": [
+        [
+          {
+            "node": "IF Already Connected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Already Connected?": {
+      "main": [
+        [
+          {
+            "node": "LLM Compose Existing Connection DM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Under Connection Limit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Compose Existing Connection DM": {
+      "main": [
+        [
+          {
+            "node": "Send LinkedIn DM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send LinkedIn DM": {
+      "main": [
+        [
+          {
+            "node": "Generate Follow-up Email Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Under Connection Limit?": {
+      "main": [
+        [
+          {
+            "node": "LLM Compose Connection Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Follow-up Email Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Compose Connection Message": {
+      "main": [
+        [
+          {
+            "node": "Send LinkedIn Connection Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send LinkedIn Connection Request": {
+      "main": [
+        [
+          {
+            "node": "Generate Follow-up Email Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Follow-up Email Content": {
+      "main": [
+        [
+          {
+            "node": "Send or Save Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send or Save Email": {
+      "main": [
+        [
+          {
+            "node": "Log Outreach in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Outreach in CRM": {
+      "main": [
+        [
+          {
+            "node": "Slack Notify on Outreach Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Notify on Outreach Sent": {
+      "main": [
+        [
+          {
+            "node": "Next Attendee",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next Attendee": {
+      "main": [
+        [
+          {
+            "node": "Split Attendees (Batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Unqualified Lead": {
+      "main": [
+        [
+          {
+            "node": "Next Attendee",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-07T00:00:00.000Z",
+  "versionId": "1"
+}

@@ -1,0 +1,374 @@
+{
+  "name": "LinkedIn/Email Reply Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "reply-handler",
+        "options": {},
+        "responseMode": "responseNode",
+        "responseData": "allEntries"
+      },
+      "id": "r-node-1",
+      "name": "LinkedIn/Email Reply Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "reply-handler-webhook",
+      "notes": "Receives reply events from:\n- LinkedIn automation backend\n- Email provider webhooks (SendGrid, Mailgun, etc.)\n- Manual triggers\n\nExpected payload:\n{\n  replyType: 'linkedin' | 'email',\n  from: { name, email?, linkedInUrl? },\n  message: string,\n  timestamp: ISO date,\n  originalOutreachId?: string\n}"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and normalize reply data from different sources\nconst webhook = $input.item.json;\n\nlet normalizedReply = {\n  replyType: webhook.replyType || 'unknown',\n  fromName: '',\n  fromEmail: '',\n  fromLinkedIn: '',\n  message: '',\n  timestamp: webhook.timestamp || new Date().toISOString(),\n  originalOutreachId: webhook.originalOutreachId || null\n};\n\nif (webhook.replyType === 'linkedin') {\n  // LinkedIn reply format\n  normalizedReply.fromName = webhook.from?.name || webhook.senderName || '';\n  normalizedReply.fromLinkedIn = webhook.from?.linkedInUrl || webhook.senderProfileUrl || '';\n  normalizedReply.message = webhook.message || webhook.messageText || '';\n} else if (webhook.replyType === 'email') {\n  // Email reply format\n  normalizedReply.fromName = webhook.from?.name || webhook.fromName || '';\n  normalizedReply.fromEmail = webhook.from?.email || webhook.fromEmail || '';\n  normalizedReply.message = webhook.message || webhook.body || webhook.text || '';\n}\n\nreturn { json: normalizedReply };"
+      },
+      "id": "r-node-1b",
+      "name": "Normalize Reply Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "notes": "Normalizes different reply formats into consistent structure"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "condition-1",
+              "leftValue": "={{ $json.replyType }}",
+              "rightValue": "linkedin",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "r-node-2-switch",
+      "name": "Check Reply Type",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "notes": "Routes to appropriate CRM lookup method"
+    },
+    {
+      "parameters": {
+        "filterType": "string",
+        "string": "={{ $json.fromLinkedIn }}",
+        "options": {
+          "looseTypeValidation": true
+        }
+      },
+      "id": "r-node-2-linkedin",
+      "name": "Find Contact by LinkedIn",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [900, 200],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      },
+      "parameters": {
+        "resource": "contact",
+        "operation": "search",
+        "filterGroupsUi": {
+          "filterGroupsValues": [
+            {
+              "filtersUi": {
+                "filterValues": [
+                  {
+                    "propertyName": "linkedInUrl",
+                    "operator": "EQ",
+                    "value": "={{ $json.fromLinkedIn }}"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "continueOnFail": true,
+      "notes": "Search HubSpot by LinkedIn URL"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "by": "email",
+        "email": "={{ $json.fromEmail }}",
+        "options": {}
+      },
+      "id": "r-node-2-email",
+      "name": "Find Contact by Email",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [900, 400],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      },
+      "continueOnFail": true,
+      "notes": "Look up HubSpot contact by email"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C12345678",
+          "mode": "id"
+        },
+        "text": "=🎯 *New Reply Received!*\n\n*From:* {{ $('Normalize Reply Data').item.json.fromName }}\n{{ $('Normalize Reply Data').item.json.replyType === 'linkedin' ? '🔗 LinkedIn' : '📧 Email' }}\n\n*Message Preview:*\n{{ $('Normalize Reply Data').item.json.message.substring(0, 200) }}{{ $('Normalize Reply Data').item.json.message.length > 200 ? '...' : '' }}\n\n{{ $json.properties ? '*Contact Info:*\\n• Company: ' + ($json.properties.company || 'Unknown') + '\\n• Title: ' + ($json.properties.jobtitle || 'Unknown') : '*⚠️ Contact not found in CRM*' }}\n\n*Action Required:* Follow up in {{ $('Normalize Reply Data').item.json.replyType === 'linkedin' ? 'LinkedIn' : 'email' }}\n\n{{ $json.properties ? '<https://app.hubspot.com/contacts/YOUR_PORTAL/contact/' + $json.id + '|View in CRM>' : '' }}\n{{ $('Normalize Reply Data').item.json.fromLinkedIn ? '<' + $('Normalize Reply Data').item.json.fromLinkedIn + '|View LinkedIn>' : '' }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "r-node-3",
+      "name": "Slack Reply Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1120, 300],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "slack-oauth",
+          "name": "Slack OAuth"
+        }
+      },
+      "notes": "Alert SDR team in Slack with reply details and quick links"
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.id }}",
+        "updateFields": {
+          "customPropertiesUi": {
+            "property": [
+              {
+                "name": "lifecyclestage",
+                "value": "marketingqualifiedlead"
+              },
+              {
+                "name": "hs_lead_status",
+                "value": "OPEN"
+              },
+              {
+                "name": "last_reply_date",
+                "value": "={{ $('Normalize Reply Data').item.json.timestamp }}"
+              },
+              {
+                "name": "last_reply_type",
+                "value": "={{ $('Normalize Reply Data').item.json.replyType }}"
+              },
+              {
+                "name": "ai_sdr_status",
+                "value": "replied_needs_followup"
+              }
+            ]
+          }
+        },
+        "options": {}
+      },
+      "id": "r-node-4",
+      "name": "Update CRM Status → Replied",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [1340, 300],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      },
+      "notes": "Update contact lifecycle stage and add reply metadata"
+    },
+    {
+      "parameters": {
+        "resource": "engagement",
+        "operation": "create",
+        "type": "note",
+        "contactIds": "={{ $json.id }}",
+        "additionalFields": {
+          "body": "=**AI SDR Reply Received**\n\n*Type:* {{ $('Normalize Reply Data').item.json.replyType === 'linkedin' ? '🔗 LinkedIn' : '📧 Email' }}\n*From:* {{ $('Normalize Reply Data').item.json.fromName }}\n*Date:* {{ new Date($('Normalize Reply Data').item.json.timestamp).toLocaleString() }}\n\n*Message:*\n{{ $('Normalize Reply Data').item.json.message }}\n\n---\n*Status:* Needs SDR follow-up\n{{ $('Normalize Reply Data').item.json.originalOutreachId ? '*Original Outreach ID:* ' + $('Normalize Reply Data').item.json.originalOutreachId : '' }}"
+        }
+      },
+      "id": "r-node-4b",
+      "name": "Log Reply in CRM Notes",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [1560, 300],
+      "credentials": {
+        "hubspotOAuth2Api": {
+          "id": "hubspot-oauth",
+          "name": "HubSpot OAuth"
+        }
+      },
+      "notes": "Create engagement note with full reply text for CRM history"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-analytics-backend.workers.dev/api/events/reply",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"eventType\": \"ai_sdr_reply\",\n  \"timestamp\": \"{{ $('Normalize Reply Data').item.json.timestamp }}\",\n  \"replyType\": \"{{ $('Normalize Reply Data').item.json.replyType }}\",\n  \"contactId\": \"{{ $json.id }}\",\n  \"originalOutreachId\": \"{{ $('Normalize Reply Data').item.json.originalOutreachId }}\",\n  \"responseTime\": null,\n  \"metadata\": {\n    \"contactName\": \"{{ $('Normalize Reply Data').item.json.fromName }}\",\n    \"company\": \"{{ $json.properties?.company }}\",\n    \"messageLength\": {{ $('Normalize Reply Data').item.json.message.length }}\n  }\n}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "r-node-5",
+      "name": "Log Reply Event (Optional)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1780, 300],
+      "continueOnFail": true,
+      "notes": "Optional: Send to analytics/logging backend for tracking reply rates, response times, etc."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, contactId: $json.contactId || null, message: 'Reply processed successfully' } }}",
+        "options": {}
+      },
+      "id": "r-node-6",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2000, 300],
+      "notes": "Send success response back to webhook caller"
+    }
+  ],
+  "connections": {
+    "LinkedIn/Email Reply Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Reply Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Reply Data": {
+      "main": [
+        [
+          {
+            "node": "Check Reply Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Reply Type": {
+      "main": [
+        [
+          {
+            "node": "Find Contact by LinkedIn",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find Contact by Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Contact by LinkedIn": {
+      "main": [
+        [
+          {
+            "node": "Slack Reply Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Contact by Email": {
+      "main": [
+        [
+          {
+            "node": "Slack Reply Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Reply Alert": {
+      "main": [
+        [
+          {
+            "node": "Update CRM Status → Replied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update CRM Status → Replied": {
+      "main": [
+        [
+          {
+            "node": "Log Reply in CRM Notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Reply in CRM Notes": {
+      "main": [
+        [
+          {
+            "node": "Log Reply Event (Optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Reply Event (Optional)": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-07T00:00:00.000Z",
+  "versionId": "1"
+}
